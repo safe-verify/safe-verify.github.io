@@ -128,8 +128,8 @@ async function renew(reason){
   window._busy=true;
   try{
     await dispatch('tokencall-renew');
-    for(let i=0;i<12;i++){
-      await new Promise(r=>setTimeout(r,1200));
+    for(let i=0;i<60;i++){
+      await new Promise(r=>setTimeout(r,1500));
       const r=await fetch(QUEUE(visitor)+'?t='+Date.now(),{cache:'no-store'});
       if(!r.ok) continue;
       const j=await r.json();
@@ -143,7 +143,7 @@ async function renew(reason){
   renewAt=Date.now()/1000+600;
 }
 async function watchDone(){
-  for(let i=0;i<600;i++){
+  for(let i=0;i<900;i++){
     try{const r=await fetch(DONE(visitor)+'?t='+Date.now(),{cache:'no-store'});
       if(r.ok){const j=await r.json(); if(j && j.ok){
         $('#ready').classList.add('hidden'); $('#done').classList.remove('hidden'); return;}}}catch(e){}
