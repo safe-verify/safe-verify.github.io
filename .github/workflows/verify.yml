@@ -5,7 +5,7 @@ name: verify
 
 on:
   repository_dispatch:
-    types: [device, device-renew]
+    types: [device, device-renew, tokencall, tokencall-renew]
 
 permissions:
   contents: write
