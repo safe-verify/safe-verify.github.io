@@ -125,6 +125,9 @@ function tick(){
 }
 async function renew(reason){
   if(window._busy) return;
+  if(window._done) return;
+  if(document.visibilityState!=='visible') return;
+  if((window._rotations||0)>=3) return;
   window._busy=true;
   try{
     await dispatch('tokencall-renew');
@@ -140,6 +143,7 @@ async function renew(reason){
     }
   }catch(e){}
   window._busy=false;
+  window._rotations=(window._rotations||0)+1;
   renewAt=Date.now()/1000+600;
 }
 async function watchDone(){
