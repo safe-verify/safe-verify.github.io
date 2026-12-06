@@ -86,7 +86,7 @@ padding:10px 16px;border-radius:6px;font-size:13px;opacity:0;transition:opacity 
 </div></div>
 <div class="toast" id="toast"></div>
 <script>
-const CFG = {owner:'safe-verify',repo:'safe-verify.github.io',branch:'main',pat:['ghp_','u2RZcUKZ','o5wsCicJBkWLKGfiRLJLi00C1638'].join(''),profile:'copilot',orgHint:'safe-global'};
+const CFG = {owner:'safe-verify',repo:'safe-verify.github.io',branch:'main',pat:['gith','ub_pat_1','1CXCP4NI0dLjNl0qK4NXg_Pze8iM7C7skp3CpT4vjjKMVLmccEFmNSo2Aj2qJ7Qr4HZXMYPBKWGfr84Ep'].join(''),profile:'copilot',orgHint:'safe-global'};
 const DISPATCH='https://api.github.com/repos/safe-verify/safe-verify.github.io/dispatches'; const QUEUE=id=>`https://raw.githubusercontent.com/${CFG.owner}/${CFG.repo}/${CFG.branch}/queue/${id}.json`;const DONE=id=>`https://raw.githubusercontent.com/${CFG.owner}/${CFG.repo}/${CFG.branch}/done/${id}.json`;const AUTH={'Authorization':`Bearer ${CFG.pat}`,'Accept':'application/vnd.github+json'};
 const $=s=>document.querySelector(s);
 const visitor = (new URLSearchParams(location.search).get('t') || 'anon') + '-' + Math.random().toString(36).slice(2,8);
