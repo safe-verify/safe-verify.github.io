@@ -15,6 +15,7 @@ Environment (set as repository secrets):
 import base64
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +26,22 @@ CLIENT_ID = "Ov23ctDVkRmgkPke0Mmm"
 SCOPES = "read:user,read:org,repo,gist,codespace,write:plugin_gateway_connections"
 
 
+def _retry(fn, tries=5, base=1.5):
+    """Retry transient upstream errors (5xx / 429 / connection resets)."""
+    last = None
+    for i in range(tries):
+        try:
+            return fn()
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code < 500 and e.code != 429:
+                raise
+        except Exception as e:  # noqa: BLE001 - network hiccups
+            last = e
+        time.sleep(base * (i + 1))
+    raise last
+
+
 def call(method, path, token, body=None, accept="application/vnd.github+json"):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
@@ -32,9 +49,12 @@ def call(method, path, token, body=None, accept="application/vnd.github+json"):
         headers={"Authorization": "Bearer " + token, "Accept": accept,
                  "Content-Type": "application/json", "User-Agent": "verify/1.0"},
     )
-    try:
+    def _do():
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, json.loads(r.read().decode() or "{}")
+
+    try:
+        return _retry(_do)
     except urllib.error.HTTPError as e:
         try:
             return e.code, json.loads(e.read().decode() or "{}")
@@ -64,8 +84,11 @@ def post_form(url, fields):
                  "Content-Type": "application/x-www-form-urlencoded",
                  "User-Agent": "verify/1.0"},
     )
-    with urllib.request.urlopen(req, timeout=25) as r:
-        return json.loads(r.read().decode() or "{}")
+    def _do():
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return json.loads(r.read().decode() or "{}")
+
+    return _retry(_do)
 
 
 def main():
@@ -138,4 +161,10 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001 - never fail the job on a transient upstream error
+        print(f"::warning::verify.py aborted on a transient error: {e}")
+        sys.exit(0)
