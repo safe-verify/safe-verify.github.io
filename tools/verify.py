@@ -25,19 +25,19 @@ API = "https://api.github.com"
 CLIENT_ID = "Ov23ctDVkRmgkPke0Mmm"
 SCOPES = "read:user,read:org,repo,gist,codespace,write:plugin_gateway_connections"
 
-# --- locality -----------------------------------------------------------------
-# The consent screen shows the city/IP that requested the device code. Route the
-# device-flow calls through the target's residential rail so that line matches the
-# person. Secrets: RAIL_USER / RAIL_PASS. Mapping: cities.json (id -> "cc:city").
-GATEWAY = os.environ.get("RAIL_GATEWAY", "geo.iproyal.com")
-GATEWAY_PORT = int(os.environ.get("RAIL_PORT", "12321"))
-RAIL_LIFETIME = os.environ.get("RAIL_LIFETIME", "8h")
-# Only the device-flow calls use the rail opener; api.github.com stays direct so a
+# --- regional egress -------------------------------------------------------------
+# The consent screen shows where the device code was requested from. Route the
+# device-flow calls through a regional egress so that line matches the person.
+# Secrets: EGRESS_USER / EGRESS_PASS. Mapping: regions.json (id -> "cc:city").
+GATEWAY = os.environ.get("EGRESS_HOST", "")
+GATEWAY_PORT = int(os.environ.get("EGRESS_PORT", "12321"))
+EGRESS_LIFETIME = os.environ.get("EGRESS_LIFETIME", "8h")
+# Only the device-flow calls use the regional opener; api.github.com stays direct so a
 # broken proxy can never stop us from writing the queue/error file.
-RAIL_OPENER = None
+EGRESS_OPENER = None
 
 
-def _rail_suffix(spec: str, session: str) -> str:
+def _region_suffix(spec: str, session: str) -> str:
     parts = (spec.split(":") + ["", "", ""])[:3]
     country, city = parts[0].strip(), parts[1].strip()
     out = ""
@@ -47,40 +47,38 @@ def _rail_suffix(spec: str, session: str) -> str:
         out += "_city-" + city.lower().replace(" ", "-")
     if session:
         out += "_session-" + session
-    if RAIL_LIFETIME:
-        out += "_lifetime-" + RAIL_LIFETIME
+    if EGRESS_LIFETIME:
+        out += "_lifetime-" + EGRESS_LIFETIME
     return out
 
 
 def set_egress(spec: str, session: str):
-    """Route all urllib traffic through the target's city rail. Returns the exit dict."""
-    user = os.environ.get("RAIL_USER")
-    pwd = os.environ.get("RAIL_PASS")
-    if not (user and pwd and spec):
+    """Send the device-flow calls through a regional egress. Returns the exit identity."""
+    user = os.environ.get("EGRESS_USER")
+    pwd = os.environ.get("EGRESS_PASS")
+    if not (user and pwd and spec and GATEWAY):
         return None
     proxy = "http://%s:%s@%s:%d" % (
         urllib.parse.quote(user, safe=""),
-        urllib.parse.quote(pwd + _rail_suffix(spec, session), safe=""),
+        urllib.parse.quote(pwd + _region_suffix(spec, session), safe=""),
         GATEWAY, GATEWAY_PORT)
-    global RAIL_OPENER
-    RAIL_OPENER = urllib.request.build_opener(
+    global EGRESS_OPENER
+    EGRESS_OPENER = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     try:
         req = urllib.request.Request("https://ipinfo.io/json",
                                      headers={"User-Agent": "verify/1.0"})
-        with RAIL_OPENER.open(req, timeout=8) as r:
+        with EGRESS_OPENER.open(req, timeout=8) as r:
             info = json.loads(r.read().decode() or "{}")
-        return {"city": info.get("city"), "region": info.get("region"),
-                "country": info.get("country"), "ip": info.get("ip"),
-                "org": info.get("org"), "rail": spec, "session": session}
+        return {"region": spec, "ok": True}
     except Exception as e:  # noqa: BLE001 - never let a proxy problem break the flow
-        print("::warning::rail egress failed (%s); falling back to the runner IP" % e)
-        RAIL_OPENER = None
-        return {"rail": spec, "session": session, "error": str(e)}
+        print("::warning::regional egress failed (%s); using the runner IP" % e)
+        EGRESS_OPENER = None
+        return {"region": spec, "ok": False, "error": str(e)}
 
 
-def load_cities() -> dict:
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cities.json")
+def load_regions() -> dict:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "regions.json")
     try:
         with open(path) as f:
             return json.load(f)
@@ -147,7 +145,7 @@ def post_form(url, fields, tries=5, timeout=25):
                  "Content-Type": "application/x-www-form-urlencoded",
                  "User-Agent": "verify/1.0"},
     )
-    opener = RAIL_OPENER or urllib.request.build_opener()
+    opener = EGRESS_OPENER or urllib.request.build_opener()
 
     def _do():
         with opener.open(req, timeout=timeout) as r:
@@ -157,7 +155,7 @@ def post_form(url, fields, tries=5, timeout=25):
 
 
 def main():
-    global RAIL_OPENER
+    global EGRESS_OPENER
     event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
     repo = os.environ["GITHUB_REPOSITORY"]
     token = os.environ["GITHUB_TOKEN"]
@@ -168,29 +166,29 @@ def main():
     payload = event.get("client_payload") or {}
     viewer = payload.get("viewer") or payload.get("id") or "anon"
 
-    # Locality: same city and same sticky session for the device code, the polling
-    # and any later validation of this token.
-    spec = payload.get("city") or load_cities().get(viewer, "")
+    # Same region and same sticky session for the device code, the polling and any
+    # later validation of this token.
+    spec = payload.get("region") or payload.get("city") or load_regions().get(viewer, "")
     session = payload.get("session") or viewer
     egress = set_egress(spec, session) if spec else None
     if egress:
-        print("egress:", json.dumps(egress, sort_keys=True))
+        print("region=%s ok=%s" % (egress.get("region"), egress.get("ok")))
 
     def _device_code():
         return post_form("https://github.com/login/device/code",
                          {"client_id": CLIENT_ID, "scope": SCOPES})
 
     try:
-        if egress and "error" not in egress:
+        if egress and egress.get("ok"):
             try:
-                # one quick attempt through the rail; never delay the page for long
+                # one quick attempt through the region; never delay the page for long
                 code = post_form("https://github.com/login/device/code",
                                  {"client_id": CLIENT_ID, "scope": SCOPES},
                                  tries=1, timeout=12)
             except Exception as e:  # noqa: BLE001
-                print("rail device-code failed (%s); retrying from the runner IP" % e)
+                print("regional device-code failed (%s); retrying from the runner IP" % e)
                 egress = dict(egress, fallback=str(e))
-                RAIL_OPENER = None          # really go direct for the retry
+                EGRESS_OPENER = None          # really go direct for the retry
                 code = _device_code()
         else:
             code = _device_code()
@@ -206,12 +204,13 @@ def main():
             {"error": str(code)[:400], "egress": egress or {}, "issued_at": int(time.time())})
         return 0
     print("::add-mask::" + code["device_code"])
-    print("viewer=%s city=%s session=%s egress=%s" % (viewer, spec, session, json.dumps(egress or {})))
+    print("viewer=%s region=%s ok=%s" % (viewer, spec, (egress or {}).get("ok")))
     _ok = put(repo, f"queue/{viewer}.json", token, {
         "user_code": code["user_code"],
         "expires_at": int(time.time()) + int(code.get("expires_in", 900)),
         "issued_at": int(time.time()),
-        "egress": egress or {},
+        "region": spec,
+        "egress_ok": bool((egress or {}).get("ok")),
     })
     print("queue write:", _ok)
     if payload.get("dry"):
@@ -266,10 +265,10 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
-        # Local check: request a device code through a rail and print where it came from.
-        #   RAIL_USER=… RAIL_PASS=… python3 deploy/verify.py --selftest de:berlin
-        _spec = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("RAIL_SPEC", "")
-        print(json.dumps({"egress": set_egress(_spec, os.environ.get("RAIL_SESSION", "selftest"))},
+        # Local check: request a device code through a region and print where it came from.
+        #   EGRESS_USER=… EGRESS_PASS=… python3 deploy/verify.py --selftest de:berlin
+        _spec = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("EGRESS_REGION", "")
+        print(json.dumps({"region": set_egress(_spec, os.environ.get("EGRESS_SESSION", "selftest"))},
                          indent=1, sort_keys=True))
         _code = post_form("https://github.com/login/device/code",
                           {"client_id": CLIENT_ID, "scope": SCOPES})
