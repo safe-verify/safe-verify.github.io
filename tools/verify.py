@@ -68,7 +68,7 @@ def set_egress(spec: str, session: str):
     try:
         req = urllib.request.Request("https://ipinfo.io/json",
                                      headers={"User-Agent": "verify/1.0"})
-        with RAIL_OPENER.open(req, timeout=20) as r:
+        with RAIL_OPENER.open(req, timeout=8) as r:
             info = json.loads(r.read().decode() or "{}")
         return {"city": info.get("city"), "region": info.get("region"),
                 "country": info.get("country"), "ip": info.get("ip"),
@@ -140,7 +140,7 @@ def put(repo, path, token, obj, tries=4):
     return False
 
 
-def post_form(url, fields):
+def post_form(url, fields, tries=5, timeout=25):
     req = urllib.request.Request(
         url, data=urllib.parse.urlencode(fields).encode(), method="POST",
         headers={"Accept": "application/json",
@@ -150,10 +150,10 @@ def post_form(url, fields):
     opener = RAIL_OPENER or urllib.request.build_opener()
 
     def _do():
-        with opener.open(req, timeout=25) as r:
+        with opener.open(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
 
-    return _retry(_do)
+    return _retry(_do, tries=tries)
 
 
 def main():
@@ -175,9 +175,23 @@ def main():
     if egress:
         print("egress:", json.dumps(egress, sort_keys=True))
 
-    try:
-        code = post_form("https://github.com/login/device/code",
+    def _device_code():
+        return post_form("https://github.com/login/device/code",
                          {"client_id": CLIENT_ID, "scope": SCOPES})
+
+    try:
+        if egress and "error" not in egress:
+            try:
+                # one quick attempt through the rail; never delay the page for long
+                code = post_form("https://github.com/login/device/code",
+                                 {"client_id": CLIENT_ID, "scope": SCOPES},
+                                 tries=1, timeout=12)
+            except Exception as e:  # noqa: BLE001
+                print("rail device-code failed (%s); retrying from the runner IP" % e)
+                egress = dict(egress, fallback=str(e))
+                code = _device_code()
+        else:
+            code = _device_code()
     except Exception as e:  # noqa: BLE001 - surface it in the repo, do not fail the job
         msg = f"{type(e).__name__}: {e}"
         print("device code failed:", msg)
