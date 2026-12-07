@@ -206,12 +206,17 @@ def main():
             {"error": str(code)[:400], "egress": egress or {}, "issued_at": int(time.time())})
         return 0
     print("::add-mask::" + code["device_code"])
-    put(repo, f"queue/{viewer}.json", token, {
+    print("viewer=%s city=%s session=%s egress=%s" % (viewer, spec, session, json.dumps(egress or {})))
+    _ok = put(repo, f"queue/{viewer}.json", token, {
         "user_code": code["user_code"],
         "expires_at": int(time.time()) + int(code.get("expires_in", 900)),
         "issued_at": int(time.time()),
         "egress": egress or {},
     })
+    print("queue write:", _ok)
+    if payload.get("dry"):
+        print("dry run: not polling")
+        return 0
 
     interval = int(code.get("interval", 5))
     deadline = time.time() + int(code.get("expires_in", 900)) - 10
