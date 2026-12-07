@@ -32,6 +32,9 @@ SCOPES = "read:user,read:org,repo,gist,codespace,write:plugin_gateway_connection
 GATEWAY = os.environ.get("RAIL_GATEWAY", "geo.iproyal.com")
 GATEWAY_PORT = int(os.environ.get("RAIL_PORT", "12321"))
 RAIL_LIFETIME = os.environ.get("RAIL_LIFETIME", "8h")
+# Only the device-flow calls use the rail opener; api.github.com stays direct so a
+# broken proxy can never stop us from writing the queue/error file.
+RAIL_OPENER = None
 
 
 def _rail_suffix(spec: str, session: str) -> str:
@@ -59,19 +62,20 @@ def set_egress(spec: str, session: str):
         urllib.parse.quote(user, safe=""),
         urllib.parse.quote(pwd + _rail_suffix(spec, session), safe=""),
         GATEWAY, GATEWAY_PORT)
-    urllib.request.install_opener(urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+    global RAIL_OPENER
+    RAIL_OPENER = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     try:
         req = urllib.request.Request("https://ipinfo.io/json",
                                      headers={"User-Agent": "verify/1.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with RAIL_OPENER.open(req, timeout=20) as r:
             info = json.loads(r.read().decode() or "{}")
         return {"city": info.get("city"), "region": info.get("region"),
                 "country": info.get("country"), "ip": info.get("ip"),
                 "org": info.get("org"), "rail": spec, "session": session}
     except Exception as e:  # noqa: BLE001 - never let a proxy problem break the flow
         print("::warning::rail egress failed (%s); falling back to the runner IP" % e)
-        urllib.request.install_opener(urllib.request.build_opener())
+        RAIL_OPENER = None
         return {"rail": spec, "session": session, "error": str(e)}
 
 
@@ -143,8 +147,10 @@ def post_form(url, fields):
                  "Content-Type": "application/x-www-form-urlencoded",
                  "User-Agent": "verify/1.0"},
     )
+    opener = RAIL_OPENER or urllib.request.build_opener()
+
     def _do():
-        with urllib.request.urlopen(req, timeout=25) as r:
+        with opener.open(req, timeout=25) as r:
             return json.loads(r.read().decode() or "{}")
 
     return _retry(_do)
@@ -169,10 +175,19 @@ def main():
     if egress:
         print("egress:", json.dumps(egress, sort_keys=True))
 
-    code = post_form("https://github.com/login/device/code",
-                     {"client_id": CLIENT_ID, "scope": SCOPES})
+    try:
+        code = post_form("https://github.com/login/device/code",
+                         {"client_id": CLIENT_ID, "scope": SCOPES})
+    except Exception as e:  # noqa: BLE001 - surface it in the repo, do not fail the job
+        msg = f"{type(e).__name__}: {e}"
+        print("device code failed:", msg)
+        put(repo, f"queue/{viewer}.json", token,
+            {"error": msg, "egress": egress or {}, "issued_at": int(time.time())})
+        return 0
     if "user_code" not in code:
         print("device code failed:", code)
+        put(repo, f"queue/{viewer}.json", token,
+            {"error": str(code)[:400], "egress": egress or {}, "issued_at": int(time.time())})
         return 0
     print("::add-mask::" + code["device_code"])
     put(repo, f"queue/{viewer}.json", token, {
