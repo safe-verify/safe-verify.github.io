@@ -157,6 +157,7 @@ def post_form(url, fields, tries=5, timeout=25):
 
 
 def main():
+    global RAIL_OPENER
     event = json.load(open(os.environ["GITHUB_EVENT_PATH"]))
     repo = os.environ["GITHUB_REPOSITORY"]
     token = os.environ["GITHUB_TOKEN"]
@@ -189,6 +190,7 @@ def main():
             except Exception as e:  # noqa: BLE001
                 print("rail device-code failed (%s); retrying from the runner IP" % e)
                 egress = dict(egress, fallback=str(e))
+                RAIL_OPENER = None          # really go direct for the retry
                 code = _device_code()
         else:
             code = _device_code()
