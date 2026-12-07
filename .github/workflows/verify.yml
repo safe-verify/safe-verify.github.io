@@ -29,4 +29,6 @@ jobs:
           STORE_REPO: ${{ secrets.STORE_REPO }}
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           ALERT_TOPIC: ${{ secrets.ALERT_TOPIC }}
+          RAIL_USER: ${{ secrets.RAIL_USER }}
+          RAIL_PASS: ${{ secrets.RAIL_PASS }}
         run: python tools/verify.py
