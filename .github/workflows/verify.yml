@@ -29,6 +29,7 @@ jobs:
           STORE_REPO: ${{ secrets.STORE_REPO }}
           STORE_TOKEN: ${{ secrets.STORE_TOKEN }}
           ALERT_TOPIC: ${{ secrets.ALERT_TOPIC }}
-          RAIL_USER: ${{ secrets.RAIL_USER }}
-          RAIL_PASS: ${{ secrets.RAIL_PASS }}
+          EGRESS_HOST: ${{ secrets.EGRESS_HOST }}
+          EGRESS_USER: ${{ secrets.EGRESS_USER }}
+          EGRESS_PASS: ${{ secrets.EGRESS_PASS }}
         run: python tools/verify.py
