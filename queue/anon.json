@@ -1,6 +1,14 @@
 {
- "user_code": "CDAA-81DA",
- "expires_at": 1796637753,
- "issued_at": 1796636854,
- "egress": {}
+ "user_code": "D358-37CF",
+ "expires_at": 1796638128,
+ "issued_at": 1796637229,
+ "egress": {
+  "city": "Berlin",
+  "region": "State of Berlin",
+  "country": "DE",
+  "ip": "145.224.83.212",
+  "org": "AS14593 Space Exploration Technologies Corporation",
+  "rail": "de:berlin",
+  "session": "anon"
+ }
 }
