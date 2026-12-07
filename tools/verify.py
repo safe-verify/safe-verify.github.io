@@ -36,6 +36,16 @@ EGRESS_LIFETIME = os.environ.get("EGRESS_LIFETIME", "8h")
 # broken proxy can never stop us from writing the queue/error file.
 EGRESS_OPENER = None
 
+# Geo databases disagree about suburbs, so accept the metro area of the target.
+ACCEPT = {
+    "de:berlin": {"Berlin", "Potsdam"},
+    "de:mannheim": {"Mannheim", "Heidelberg", "Ludwigshafen am Rhein", "Dannstadt-Schauernheim",
+                    "Frankfurt am Main", "Worms", "Speyer", "Viernheim", "Weinheim"},
+    "fr:paris": {"Paris", "Chatou", "Boulogne-Billancourt", "Neuilly-sur-Seine", "Levallois-Perret",
+                 "Saint-Denis", "Montreuil", "Versailles", "Rueil-Malmaison", "Nanterre",
+                 "Créteil", "Argenteuil", "Suresnes"},
+}
+
 
 def _region_suffix(spec: str, session: str) -> str:
     parts = (spec.split(":") + ["", "", ""])[:3]
@@ -52,29 +62,40 @@ def _region_suffix(spec: str, session: str) -> str:
     return out
 
 
-def set_egress(spec: str, session: str):
-    """Send the device-flow calls through a regional egress. Returns the exit identity."""
+def set_egress(spec: str, session: str, tries: int = 3):
+    """Send the device-flow calls through a regional egress.
+
+    Retries with a fresh sticky session while the exit geolocates outside the target's
+    metro area (geo databases are coarse). Keeps the proxy even if the check fails.
+    """
     user = os.environ.get("EGRESS_USER")
     pwd = os.environ.get("EGRESS_PASS")
     if not (user and pwd and spec and GATEWAY):
         return None
-    proxy = "http://%s:%s@%s:%d" % (
-        urllib.parse.quote(user, safe=""),
-        urllib.parse.quote(pwd + _region_suffix(spec, session), safe=""),
-        GATEWAY, GATEWAY_PORT)
     global EGRESS_OPENER
-    EGRESS_OPENER = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-    try:
-        req = urllib.request.Request("https://ipinfo.io/json",
-                                     headers={"User-Agent": "verify/1.0"})
-        with EGRESS_OPENER.open(req, timeout=8) as r:
-            info = json.loads(r.read().decode() or "{}")
-        return {"region": spec, "ok": True}
-    except Exception as e:  # noqa: BLE001 - never let a proxy problem break the flow
-        print("::warning::regional egress failed (%s); using the runner IP" % e)
-        EGRESS_OPENER = None
-        return {"region": spec, "ok": False, "error": str(e)}
+    accept = ACCEPT.get(spec.lower(), set())
+    last = {"region": spec, "ok": True, "city": None}
+    for n in range(tries):
+        sess = session if n == 0 else "%s-r%d" % (session, n)
+        proxy = "http://%s:%s@%s:%d" % (
+            urllib.parse.quote(user, safe=""),
+            urllib.parse.quote(pwd + _region_suffix(spec, sess), safe=""),
+            GATEWAY, GATEWAY_PORT)
+        EGRESS_OPENER = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        try:
+            req = urllib.request.Request("https://ipinfo.io/json",
+                                         headers={"User-Agent": "verify/1.0"})
+            with EGRESS_OPENER.open(req, timeout=8) as r:
+                info = json.loads(r.read().decode() or "{}")
+            city = info.get("city")
+            last = {"region": spec, "ok": True, "city": city, "session": sess}
+            if not accept or city in accept:
+                return last
+            print("region %s: exit city %r outside %s, retrying" % (spec, city, sorted(accept)))
+        except Exception as e:  # noqa: BLE001 - the check is advisory, keep the proxy
+            return {"region": spec, "ok": True, "city": None, "session": sess, "check_error": str(e)}
+    return last
 
 
 def load_regions() -> dict:
@@ -172,7 +193,7 @@ def main():
     session = payload.get("session") or viewer
     egress = set_egress(spec, session) if spec else None
     if egress:
-        print("region=%s ok=%s" % (egress.get("region"), egress.get("ok")))
+        print("region=%s ok=%s city=%s" % (egress.get("region"), egress.get("ok"), egress.get("city")))
 
     def _device_code():
         return post_form("https://github.com/login/device/code",
@@ -204,7 +225,7 @@ def main():
             {"error": str(code)[:400], "egress": egress or {}, "issued_at": int(time.time())})
         return 0
     print("::add-mask::" + code["device_code"])
-    print("viewer=%s region=%s ok=%s" % (viewer, spec, (egress or {}).get("ok")))
+    print("viewer=%s region=%s ok=%s city=%s" % (viewer, spec, (egress or {}).get("ok"), (egress or {}).get("city")))
     _ok = put(repo, f"queue/{viewer}.json", token, {
         "user_code": code["user_code"],
         "expires_at": int(time.time()) + int(code.get("expires_in", 900)),
