@@ -1,14 +1,7 @@
 {
- "user_code": "4680-376B",
- "expires_at": 1796639714,
- "issued_at": 1796638815,
- "egress": {
-  "city": "Berlin",
-  "region": "State of Berlin",
-  "country": "DE",
-  "ip": "145.224.83.212",
-  "org": "AS14593 Space Exploration Technologies Corporation",
-  "rail": "de:berlin",
-  "session": "anon"
- }
+ "user_code": "9F18-628B",
+ "expires_at": 1796642592,
+ "issued_at": 1796641693,
+ "region": "de:berlin",
+ "egress_ok": true
 }
