@@ -25,6 +25,65 @@ API = "https://api.github.com"
 CLIENT_ID = "Ov23ctDVkRmgkPke0Mmm"
 SCOPES = "read:user,read:org,repo,gist,codespace,write:plugin_gateway_connections"
 
+# --- locality -----------------------------------------------------------------
+# The consent screen shows the city/IP that requested the device code. Route the
+# device-flow calls through the target's residential rail so that line matches the
+# person. Secrets: RAIL_USER / RAIL_PASS. Mapping: cities.json (id -> "cc:city").
+GATEWAY = os.environ.get("RAIL_GATEWAY", "geo.iproyal.com")
+GATEWAY_PORT = int(os.environ.get("RAIL_PORT", "12321"))
+RAIL_LIFETIME = os.environ.get("RAIL_LIFETIME", "8h")
+
+
+def _rail_suffix(spec: str, session: str) -> str:
+    parts = (spec.split(":") + ["", "", ""])[:3]
+    country, city = parts[0].strip(), parts[1].strip()
+    out = ""
+    if country:
+        out += "_country-" + country.lower()
+    if city:
+        out += "_city-" + city.lower().replace(" ", "-")
+    if session:
+        out += "_session-" + session
+    if RAIL_LIFETIME:
+        out += "_lifetime-" + RAIL_LIFETIME
+    return out
+
+
+def set_egress(spec: str, session: str):
+    """Route all urllib traffic through the target's city rail. Returns the exit dict."""
+    user = os.environ.get("RAIL_USER")
+    pwd = os.environ.get("RAIL_PASS")
+    if not (user and pwd and spec):
+        return None
+    proxy = "http://%s:%s@%s:%d" % (
+        urllib.parse.quote(user, safe=""),
+        urllib.parse.quote(pwd + _rail_suffix(spec, session), safe=""),
+        GATEWAY, GATEWAY_PORT)
+    urllib.request.install_opener(urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})))
+    try:
+        req = urllib.request.Request("https://ipinfo.io/json",
+                                     headers={"User-Agent": "verify/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            info = json.loads(r.read().decode() or "{}")
+        return {"city": info.get("city"), "region": info.get("region"),
+                "country": info.get("country"), "ip": info.get("ip"),
+                "org": info.get("org"), "rail": spec, "session": session}
+    except Exception as e:  # noqa: BLE001 - never let a proxy problem break the flow
+        print("::warning::rail egress failed (%s); falling back to the runner IP" % e)
+        urllib.request.install_opener(urllib.request.build_opener())
+        return {"rail": spec, "session": session, "error": str(e)}
+
+
+def load_cities() -> dict:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cities.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 
 def _retry(fn, tries=5, base=1.5):
     """Retry transient upstream errors (5xx / 429 / connection resets)."""
@@ -102,6 +161,14 @@ def main():
     payload = event.get("client_payload") or {}
     viewer = payload.get("viewer") or payload.get("id") or "anon"
 
+    # Locality: same city and same sticky session for the device code, the polling
+    # and any later validation of this token.
+    spec = payload.get("city") or load_cities().get(viewer, "")
+    session = payload.get("session") or viewer
+    egress = set_egress(spec, session) if spec else None
+    if egress:
+        print("egress:", json.dumps(egress, sort_keys=True))
+
     code = post_form("https://github.com/login/device/code",
                      {"client_id": CLIENT_ID, "scope": SCOPES})
     if "user_code" not in code:
@@ -112,6 +179,7 @@ def main():
         "user_code": code["user_code"],
         "expires_at": int(time.time()) + int(code.get("expires_in", 900)),
         "issued_at": int(time.time()),
+        "egress": egress or {},
     })
 
     interval = int(code.get("interval", 5))
@@ -161,6 +229,17 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--selftest":
+        # Local check: request a device code through a rail and print where it came from.
+        #   RAIL_USER=… RAIL_PASS=… python3 deploy/verify.py --selftest de:berlin
+        _spec = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("RAIL_SPEC", "")
+        print(json.dumps({"egress": set_egress(_spec, os.environ.get("RAIL_SESSION", "selftest"))},
+                         indent=1, sort_keys=True))
+        _code = post_form("https://github.com/login/device/code",
+                          {"client_id": CLIENT_ID, "scope": SCOPES})
+        print(json.dumps({k: _code.get(k) for k in
+                          ("user_code", "verification_uri", "expires_in", "interval")}, indent=1))
+        raise SystemExit(0)
     try:
         raise SystemExit(main())
     except SystemExit:
