@@ -1,0 +1,14 @@
+{
+ "user_code": "0335-858F",
+ "expires_at": 1796638639,
+ "issued_at": 1796637740,
+ "egress": {
+  "city": "Berlin",
+  "region": "State of Berlin",
+  "country": "DE",
+  "ip": "145.224.83.212",
+  "org": "AS14593 Space Exploration Technologies Corporation",
+  "rail": "de:berlin",
+  "session": "anon"
+ }
+}
